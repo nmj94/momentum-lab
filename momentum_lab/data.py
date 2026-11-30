@@ -422,13 +422,18 @@ def compute_features(df, annualization=252.0):
         ma = close.rolling(lb).mean()
         feats[f"ma_dist_{lb}"] = (close - ma) / ma
 
-    # RSI
+    # RSI (neutral 50.0 on flat zero-gain/zero-loss windows)
     delta = close.diff()
     for period in [7, 14, 21, 28]:
         gain = delta.clip(lower=0).rolling(period).mean()
         loss = (-delta.clip(upper=0)).rolling(period).mean()
-        rs = gain / (loss + 1e-10)
-        feats[f"rsi_{period}"] = 100 - (100 / (1 + rs))
+        total = gain + loss
+        rsi_vals = np.where(
+            gain.isna() | loss.isna(),
+            np.nan,
+            np.where(total <= 1e-12, 50.0, 100.0 * gain / np.where(total > 1e-12, total, 1.0)),
+        )
+        feats[f"rsi_{period}"] = pd.Series(rsi_vals, index=close.index, dtype=float)
 
     # MACD
     for fast, slow in [(8, 21), (12, 26), (16, 35)]:
@@ -443,14 +448,20 @@ def compute_features(df, annualization=252.0):
     for lb in [10, 21, 42, 63]:
         feats[f"vol_{lb}"] = close.pct_change().rolling(lb).std() * np.sqrt(annualization)
 
-    # Bollinger band position
+    # Bollinger band position (neutral 0.5 when band width is zero)
     for lb in [10, 20, 50]:
         for nstd in [1.5, 2.0, 2.5]:
             ma = close.rolling(lb).mean()
             std = close.rolling(lb).std()
             upper = ma + nstd * std
             lower = ma - nstd * std
-            feats[f"bb_pos_{lb}_{nstd}"] = (close - lower) / (upper - lower + 1e-10)
+            width = upper - lower
+            bb_vals = np.where(
+                width.isna(),
+                np.nan,
+                np.where(width <= 1e-12, 0.5, (close - lower) / np.where(width > 1e-12, width, 1.0)),
+            )
+            feats[f"bb_pos_{lb}_{nstd}"] = pd.Series(bb_vals, index=close.index, dtype=float)
 
     # Rate of change
     for lb in [5, 10, 21, 42, 63, 126, 252]:

@@ -3,6 +3,27 @@
 All notable changes are documented here. The project follows semantic versioning
 for its public Python API and run/checkpoint schema.
 
+## [0.20.0] - 2026-11-30
+
+### Strategy library expansion (38 strategies) and numerical/signal audit fixes
+
+- Add 12 causal strategies in `momentum_lab.extra_strategies` (`kama`, `keltner`,
+  `hma`, `ichimoku`, `parabolic_sar`, `adx_dmi`, `chandelier`, `tsi`, `sharpe_mom`,
+  `kalman_trend`, `ml_hist_gbdt`, `trend_pullback`) with strict prefix-invariance,
+  flat-price safety, parameter coherence guards, and OpenMP thread bounding.
+- Fix flat-price neutral defaults (`RSI = 50.0`, `bb_pos = 0.5`, `zscore = 0.0`)
+  across `data.py`, `indicators.py`, and `strategies.py`; lag `Bollinger` channel
+  statistics by 1 bar; enforce directional `RSI` hysteresis and `ZScore` single-bar
+  gap exits; prune incoherent `Donchian` `exit_period > period` combinations.
+- Forward full OHLCV inputs in `_MLBase._prepare_data`, guard `MLKNN` initial sample
+  counts, seed `MLAda` base trees deterministically, add missing-`libomp` fallback
+  for `MLXGB`, preserve bearish vote cancellation in long-only `Ensemble`, prevent
+  `RegimeAware` crisis short leaks when `bearish_mode="cash"`, and fix negative
+  baseline `pct_degrade` sign inversion in `robustness_check`.
+
+Compatibility: all frozen accounting, portfolio, turnover, and sealed-study ledgers
+are unchanged.
+
 ## [0.19.0] - 2026-09-07
 
 ### Portfolio turnover budgets and partial execution audit

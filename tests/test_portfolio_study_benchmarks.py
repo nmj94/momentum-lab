@@ -25,7 +25,7 @@ def assert_oracle_reference(actual, expected):
     assert len(actual["cases"]) == len(expected["cases"])
     for observed, frozen in zip(actual["cases"], expected["cases"]):
         for account in ("result", "benchmark"):
-            for statistic in ("sharpe", "volatility"):
+            for statistic in ("sharpe", "volatility", "cagr"):
                 value = observed["test_metrics"][account].pop(statistic)
                 reference = frozen["test_metrics"][account].pop(statistic)
                 if reference is None:

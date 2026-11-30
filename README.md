@@ -49,7 +49,7 @@ momentum-lab SPY --strategies ml_logreg,ml_rf
 pip install -e ".[xgb]"
 momentum-lab SPY --strategies ml_xgb
 
-# All 26 strategies; exhaustive ML grids can take days
+# All 38 strategies; exhaustive ML grids can take days
 momentum-lab SPY --all-strategies
 momentum-lab SPY --all-strategies --exhaustive --workers 8
 ```
@@ -415,16 +415,16 @@ datasets and prospective paper testing remain release gates for 1.0.
 
 ## Strategies
 
-### Classic momentum (15)
+### Classic & quantitative trend/momentum (25)
 
 | Strategy | Description |
 |---|---|
 | TSMOM | Time-series momentum |
 | MA Cross | SMA/EMA/WMA/DEMA crossover |
 | MACD | Crossover, histogram, and zero-filter modes |
-| RSI | Momentum and reversal modes |
+| RSI | Stateful momentum and reversal modes |
 | ROC | Rate-of-change momentum |
-| Bollinger | Breakout and mean-reversion modes |
+| Bollinger | Lagged-channel breakout and mean-reversion modes |
 | Donchian | Persistent channel breakout with exit channel |
 | Dual Momentum | Single-asset absolute momentum |
 | Triple MA | Three-moving-average alignment |
@@ -434,20 +434,28 @@ datasets and prospective paper testing remain release gates for 1.0.
 | Heikin Ashi | Smoothed candle direction |
 | Supertrend | ATR-based trend rule |
 | Multi Breakout | Multi-horizon breakout vote |
+| KAMA (`kama`) | Kaufman Adaptive Moving Average via Efficiency Ratio |
+| Keltner (`keltner`) | Keltner Channel breakout with optional TTM Squeeze filter |
+| HMA (`hma`) | Hull Moving Average zero-lag trend (price cross / slope) |
+| Ichimoku (`ichimoku`) | Causal Ichimoku Kinko Hyo cloud breakout |
+| Parabolic SAR (`parabolic_sar`) | Wilder Parabolic Stop-and-Reverse |
+| ADX DMI (`adx_dmi`) | Wilder `+DI/-DI` crossover gated by ADX strength |
+| Chandelier (`chandelier`) | Chuck LeBeau ATR Chandelier trailing-stop breakout |
+| TSI (`tsi`) | William Blau double-smoothed True Strength Index |
+| Sharpe Momentum (`sharpe_mom`) | Horizon-scaled Information-Ratio CTA momentum with optional vol target |
+| Kalman Trend (`kalman_trend`) | Causal 2-state Local Linear Trend Kalman filter |
 
-### Experimental ML (8)
+### Experimental ML (9)
 
 Logistic Regression, Random Forest, XGBoost, KNN, SVM, Gaussian Naive Bayes,
-AdaBoost, and Extra Trees. Walk-forward fitting purges labels that overlap the
-prediction boundary. Grid warm-up windows are at least 252 samples, and invalid
-KNN sample/neighbor combinations are rejected before execution.
+AdaBoost, Extra Trees, and Histogram Gradient Boosting (`ml_hist_gbdt`, native
+scikit-learn with single-thread OpenMP bounding). Walk-forward fitting purges
+labels that overlap the prediction boundary.
 
-### Composite / regime-conditioned (3)
+### Composite / regime-conditioned (4)
 
-Ensemble, Stacked, and Regime Aware.
-
-The complete v0.7 search space is 291,188 configurations: 159,668 non-ML and
-131,520 ML. Configuration count is not a measure of research quality.
+Ensemble, Stacked, Regime Aware, and Trend Pullback (`trend_pullback`: macro SMA
+core exposure with RSI dip boost and overbought spike trim).
 
 ## Python API
 

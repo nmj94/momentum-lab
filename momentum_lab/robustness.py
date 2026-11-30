@@ -135,7 +135,8 @@ def robustness_check(
         "min": float(vals.min()),
         "max": float(vals.max()),
     }
-    pct_degrade = float((vals < base * 0.5).mean())
+    degrade_threshold = base - 0.5 * abs(base)
+    pct_degrade = float((vals < degrade_threshold).mean())
     pct_positive = float((vals > 0).mean())
 
     # Grade local smoothness only: A = plateau, B = moderate, C/D = unstable.
@@ -143,7 +144,7 @@ def robustness_check(
         grade = "A"
     elif base > 0 and stats["median"] >= 0.6 * base and pct_degrade < 0.35:
         grade = "B"
-    elif stats["median"] >= 0.4 * max(base, 0):
+    elif base > 0 and stats["median"] >= 0.4 * base:
         grade = "C"
     else:
         grade = "D"

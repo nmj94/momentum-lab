@@ -41,7 +41,7 @@ momentum-lab SPY --strategies ml_logreg,ml_rf
 pip install -e ".[xgb]"
 momentum-lab SPY --strategies ml_xgb
 
-# 全部 26 个策略；完整 ML 网格可能运行数日
+# 全部 38 个策略；完整 ML 网格可能运行数日
 momentum-lab SPY --all-strategies
 momentum-lab SPY --all-strategies --exhaustive --workers 8
 ```
@@ -269,16 +269,16 @@ momentum-lab benchmark --repeat 3 \
 
 ## 策略范围
 
-### 经典动量策略（15）
+### 经典与量化趋势/动量策略（25）
 
 | 策略 | 说明 |
 |---|---|
 | TSMOM | 时间序列动量 |
 | MA Cross | SMA/EMA/WMA/DEMA 均线交叉 |
 | MACD | 交叉、柱体变化和零轴过滤 |
-| RSI | 动量与反转模式 |
+| RSI | 带滞回阈值的动量与反转模式 |
 | ROC | 变化率动量 |
-| Bollinger | 突破与均值回归 |
+| Bollinger | 滞后通道突破与均值回归 |
 | Donchian | 带退出通道的持续突破持仓 |
 | Dual Momentum | 单资产绝对动量 |
 | Triple MA | 三均线排列 |
@@ -288,16 +288,24 @@ momentum-lab benchmark --repeat 3 \
 | Heikin Ashi | 平滑 K 线方向 |
 | Supertrend | 基于 ATR 的趋势规则 |
 | Multi Breakout | 多周期突破投票 |
+| KAMA (`kama`) | 基于效率比的考夫曼自适应均线 |
+| Keltner (`keltner`) | 肯特纳通道突破（可选 TTM Squeeze 挤压过滤） |
+| HMA (`hma`) | Hull 零滞后均线（价格交叉 / 斜率模式） |
+| Ichimoku (`ichimoku`) | 严格因果一目均衡表云图突破 |
+| Parabolic SAR (`parabolic_sar`) | Wilder 抛物线转向追踪反转 |
+| ADX DMI (`adx_dmi`) | `+DI/-DI` 动向交叉 + ADX 强度门控 |
+| Chandelier (`chandelier`) | 吊灯 ATR 追踪止损突破 |
+| TSI (`tsi`) | 双重平滑真实强度指数 |
+| Sharpe Momentum (`sharpe_mom`) | CTA 信息比率动量 + 可选目标波动率控仓 |
+| Kalman Trend (`kalman_trend`) | 二状态局部线性趋势卡尔曼滤波 |
 
-### 实验性 ML 策略（8）
+### 实验性 ML 策略（9）
 
-逻辑回归、随机森林、XGBoost、KNN、SVM、Gaussian Naive Bayes、AdaBoost 和 Extra Trees。Walk-forward 训练会 purge 与预测边界重叠的标签；网格初始训练窗口不低于 252 个样本；KNN 中样本不足的组合会在运行前剔除。
+逻辑回归、随机森林、XGBoost、KNN、SVM、Gaussian Naive Bayes、AdaBoost、Extra Trees 以及直方图梯度提升树（`ml_hist_gbdt`，原生 scikit-learn 实现并限制单线程 OpenMP）。Walk-forward 训练会 purge 与预测边界重叠的标签。
 
-### 组合与市场状态策略（3）
+### 组合与市场状态策略（4）
 
-Ensemble、Stacked 和 Regime Aware。
-
-v0.7 完整空间为 291,188 个组合，其中非 ML 159,668 个、ML 131,520 个。组合数量不是研究质量指标。
+Ensemble、Stacked、Regime Aware 和 Trend Pullback（`trend_pullback`：宏观均线底仓 + RSI 回调增强与超买减仓）。
 
 ## Python API
 

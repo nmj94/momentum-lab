@@ -1,4 +1,4 @@
-"""strategies.py - 26 momentum strategies with exhaustive parameter grids.
+"""strategies.py - 38 momentum, CTA, machine-learning, and adaptive strategies.
 
 Classes:
     BaseStrategy: Abstract base with universal search param (signal_smooth)
@@ -6,8 +6,10 @@ Classes:
     TripleMA, VolScale, Accel, ZScore, HeikinAshi, Supertrend, MultiBreakout
     _MLBase, MLLogReg, MLRF, MLXGB, MLKNN, MLSVM, MLNB, MLAda, MLExtraTrees
     Ensemble, Stacked, RegimeAware
+    Plus 12 extended strategies registered from momentum_lab.extra_strategies.
 """
 
+import warnings
 from itertools import product
 from typing import ClassVar
 
@@ -231,7 +233,13 @@ class RSI(BaseStrategy):
             delta = close.diff()
             gain = delta.clip(lower=0).rolling(period).mean()
             loss = (-delta.clip(upper=0)).rolling(period).mean()
-            rsi = 100 - (100 / (1 + gain / (loss + 1e-10)))
+            total = gain + loss
+            rsi_vals = np.where(
+                gain.isna() | loss.isna(),
+                np.nan,
+                np.where(total <= 1e-12, 50.0, 100.0 * gain / np.where(total > 1e-12, total, 1.0)),
+            )
+            rsi = pd.Series(rsi_vals, index=close.index, dtype=float)
         if rsi_smooth > 1:
             rsi = (
                 graph.node(
@@ -241,16 +249,38 @@ class RSI(BaseStrategy):
                 if graph is not None
                 else rsi.ewm(span=rsi_smooth, adjust=False).mean()
             )
-        pos = pd.Series(0.0, index=close.index)
-        if mode == "momentum":
-            pos[rsi > buy_threshold] = 1.0
-            if long_short:
-                pos[rsi < sell_threshold] = -1.0
-        else:
-            pos[rsi < buy_threshold] = 1.0
-            if long_short:
-                pos[rsi > sell_threshold] = -1.0
-        return pos
+        if buy_threshold == sell_threshold:
+            pos = pd.Series(0.0, index=close.index)
+            if mode == "momentum":
+                pos[rsi > buy_threshold] = 1.0
+                if long_short:
+                    pos[rsi < sell_threshold] = -1.0
+            else:
+                pos[rsi < buy_threshold] = 1.0
+                if long_short:
+                    pos[rsi > sell_threshold] = -1.0
+            return pos
+
+        r_arr = rsi.to_numpy(dtype=float)
+        out = np.zeros(len(r_arr), dtype=float)
+        state = 0.0
+        is_mom = mode == "momentum"
+        for i, val in enumerate(r_arr):
+            if not np.isfinite(val):
+                out[i] = state
+                continue
+            if is_mom:
+                if val > buy_threshold:
+                    state = 1.0
+                elif val < sell_threshold:
+                    state = -1.0 if long_short else 0.0
+            else:
+                if val < buy_threshold:
+                    state = 1.0
+                elif val > sell_threshold:
+                    state = -1.0 if long_short else 0.0
+            out[i] = state
+        return pd.Series(out, index=close.index, dtype=float)
 
 
 class ROC(BaseStrategy):
@@ -294,21 +324,22 @@ class Bollinger(BaseStrategy):
 
     def generate_positions(self, data, period=20, num_std=2.0, long_short=True, mode="breakout", band_width_filter=0):
         close = data["close"]
-        ma = _moving_average(data, period)
-        std = _rolling_std(data, period)
+        ma = _moving_average(data, period).shift(1)
+        std = _rolling_std(data, period).shift(1)
         upper = ma + num_std * std
         lower = ma - num_std * std
-        bw = (upper - lower) / (ma + 1e-10)
-        mask = bw > band_width_filter if band_width_filter > 0 else pd.Series(True, index=close.index)
+        bw = (upper - lower) / (ma.abs() + 1e-10)
+        tol = 1e-12 * close.abs().clip(lower=1.0)
+        mask = bw > band_width_filter if band_width_filter > 0 else ma.notna() & std.notna()
         pos = pd.Series(0.0, index=close.index)
         if mode == "breakout":
-            pos[(close > upper) & mask] = 1.0
+            pos[(close > upper + tol) & mask] = 1.0
             if long_short:
-                pos[(close < lower) & mask] = -1.0
+                pos[(close < lower - tol) & mask] = -1.0
         else:
-            pos[(close < lower) & mask] = 1.0
+            pos[(close < lower - tol) & mask] = 1.0
             if long_short:
-                pos[(close > upper) & mask] = -1.0
+                pos[(close > upper + tol) & mask] = -1.0
         return pos
 
 
@@ -320,6 +351,11 @@ class Donchian(BaseStrategy):
         "exit_period": [0, 3, 5, 10, 20, 30, 50],
         "confirmation": [1, 2, 3],
     }
+
+    def is_valid_params(self, params):
+        ep = params.get("exit_period", 0)
+        p = params.get("period", 20)
+        return ep <= p
 
     def generate_positions(self, data, period=20, long_short=True, exit_period=0, confirmation=1):
         close = data["close"]
@@ -485,11 +521,18 @@ class ZScore(BaseStrategy):
     def generate_positions(self, data, lookback=21, entry_z=1.0, exit_z=0.0, mode="momentum", long_short=True):
         close = data["close"]
         graph = _dag(data)
-        z = (
-            graph.zscore(lookback)
-            if graph is not None
-            else (close - close.rolling(lookback).mean()) / (close.rolling(lookback).std() + 1e-10)
-        )
+        if graph is not None:
+            z = graph.zscore(lookback)
+        else:
+            ma = close.rolling(lookback).mean()
+            std = close.rolling(lookback).std()
+            tol = 1e-12 * close.abs().clip(lower=1.0)
+            z_vals = np.where(
+                ma.isna() | std.isna(),
+                np.nan,
+                np.where(std <= tol, 0.0, (close - ma) / np.where(std > tol, std, 1.0)),
+            )
+            z = pd.Series(z_vals, index=close.index, dtype=float)
         is_reversion = mode != "momentum"
         # Plain numpy state machine: the pandas .iloc loop dominated profile
         # time for the 48k-combo grid.
@@ -502,16 +545,18 @@ class ZScore(BaseStrategy):
                 continue
             long_entry = value < -entry_z if is_reversion else value > entry_z
             short_entry = value > entry_z if is_reversion else value < -entry_z
+            long_exit = value >= -exit_z if is_reversion else value <= exit_z
+            short_exit = value <= exit_z if is_reversion else value >= -exit_z
+            if (state > 0.0 and long_exit) or (state < 0.0 and short_exit):
+                state = 0.0
             if state == 0.0:
                 if long_entry:
                     state = 1.0
                 elif long_short and short_entry:
                     state = -1.0
-            elif abs(value) <= exit_z:
-                state = 0.0
-            elif short_entry:
+            elif state > 0.0 and short_entry:
                 state = -1.0 if long_short else 0.0
-            elif state < 0 and long_entry:
+            elif state < 0.0 and long_entry:
                 state = 1.0
             pos[i] = state
         return pd.Series(pos, index=close.index)
@@ -644,9 +689,15 @@ class _MLBase(BaseStrategy):
 
         close = data["close"]
         if "features" not in data or data["features"] is None:
-            feats = compute_features(pd.DataFrame({"close": close}), annualization=data.get("annualization", 252))
+            frame_cols = {"close": close}
+            for col in ("open", "high", "low", "volume"):
+                if col in data and data[col] is not None:
+                    frame_cols[col] = data[col].reindex(close.index)
+            feats = compute_features(
+                pd.DataFrame(frame_cols, index=close.index), annualization=data.get("annualization", 252)
+            )
         else:
-            feats = data["features"]
+            feats = data["features"].reindex(close.index)
         if feature_cols:
             feats = feats[feature_cols]
         fwd_ret = close.pct_change(forward).shift(-forward)
@@ -663,7 +714,9 @@ class _MLBase(BaseStrategy):
         feats[feats.isna().any(axis=1)] = np.nan
         return feats, label
 
-    def _walk_forward(self, feats, label, model_fn, train_size=504, step=21, retrain=True, forward=1, embargo=0):
+    def _walk_forward(
+        self, feats, label, model_fn, train_size=504, step=21, retrain=True, forward=1, embargo=0, min_train_samples=2
+    ):
         """Generate predictions with purged expanding-window training.
 
         A label at time ``t`` uses prices through ``t + forward``.  Therefore
@@ -676,6 +729,7 @@ class _MLBase(BaseStrategy):
         if forward < 1 or embargo < 0:
             raise ValueError("forward must be >= 1 and embargo must be >= 0")
 
+        required_samples = max(2, int(min_train_samples))
         original_index = feats.index
         feature_valid = ~feats.isna().any(axis=1)
         label_valid = feature_valid & label.notna()
@@ -689,7 +743,7 @@ class _MLBase(BaseStrategy):
             prediction_bar = prediction_positions[i]
             all_bars = np.arange(len(feats))
             train_mask = label_valid.to_numpy() & (all_bars + forward + embargo <= prediction_bar)
-            if train_mask.sum() < 2:
+            if train_mask.sum() < required_samples:
                 i += step
                 continue
             train_labels = label.to_numpy()[train_mask]
@@ -834,20 +888,39 @@ class MLXGB(_MLBase):
         long_short=True,
         retrain=True,
     ):
-        from xgboost import XGBClassifier
-
         feats, label = self._prepare_data(data, lookback, forward)
-        fn = lambda: XGBClassifier(
-            n_estimators=n_estimators,
-            max_depth=max_depth,
-            learning_rate=learning_rate,
-            subsample=subsample,
-            colsample_bytree=colsample_bytree,
-            random_state=42,
-            n_jobs=1,
-            eval_metric="logloss",
-            verbosity=0,
-        )
+        try:
+            from xgboost import XGBClassifier
+
+            fn = lambda: XGBClassifier(
+                n_estimators=n_estimators,
+                max_depth=max_depth,
+                learning_rate=learning_rate,
+                subsample=subsample,
+                colsample_bytree=colsample_bytree,
+                random_state=42,
+                n_jobs=1,
+                eval_metric="logloss",
+                verbosity=0,
+            )
+            # Probe instantiation so missing native libomp falls back cleanly.
+            fn()
+        except Exception as exc:
+            from sklearn.ensemble import GradientBoostingClassifier
+
+            warnings.warn(
+                f"XGBoost backend unavailable ({exc}); falling back to deterministic GradientBoostingClassifier.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            fn = lambda: GradientBoostingClassifier(
+                n_estimators=n_estimators,
+                max_depth=max_depth,
+                learning_rate=learning_rate,
+                subsample=subsample,
+                max_features=float(colsample_bytree),
+                random_state=42,
+            )
         return self._preds_to_positions(
             self._walk_forward(feats, label, fn, train_size=lookback, retrain=retrain, forward=forward), long_short
         )
@@ -881,9 +954,18 @@ class MLKNN(_MLBase):
         from sklearn.neighbors import KNeighborsClassifier
 
         feats, label = self._prepare_data(data, lookback, forward)
-        fn = lambda: KNeighborsClassifier(n_neighbors=n_neighbors, weights=weights, p=p)
+        fn = lambda: KNeighborsClassifier(n_neighbors=n_neighbors, weights=weights, p=p, n_jobs=1)
         return self._preds_to_positions(
-            self._walk_forward(feats, label, fn, train_size=lookback, retrain=retrain, forward=forward), long_short
+            self._walk_forward(
+                feats,
+                label,
+                fn,
+                train_size=lookback,
+                retrain=retrain,
+                forward=forward,
+                min_train_samples=max(2, int(n_neighbors)),
+            ),
+            long_short,
         )
 
 
@@ -960,7 +1042,7 @@ class MLAda(_MLBase):
 
         feats, label = self._prepare_data(data, lookback, forward)
         fn = lambda: AdaBoostClassifier(
-            estimator=DecisionTreeClassifier(max_depth=base_depth),
+            estimator=DecisionTreeClassifier(max_depth=base_depth, random_state=42),
             n_estimators=n_estimators,
             learning_rate=learning_rate,
             random_state=42,
@@ -1036,26 +1118,27 @@ class Ensemble(BaseStrategy):
         for s in strategies:
             parts = s.split("_")
             sn = parts[0]
-            if sn == "tsmom":
-                sig = TSMOM().generate_positions(data, lookback=int(parts[1]), threshold=0.0, long_short=long_short)
-            elif sn == "ma" and parts[1] == "cross":
-                sig = MACross().generate_positions(data, fast=int(parts[2]), slow=int(parts[3]), long_short=long_short)
-            elif sn == "macd":
-                sig = MACD().generate_positions(data, fast=int(parts[1]), slow=int(parts[2]), long_short=long_short)
-            elif sn == "rsi":
-                sig = RSI().generate_positions(
-                    data, period=int(parts[1]), buy_threshold=50, sell_threshold=50, long_short=long_short
-                )
-            elif sn == "donchian":
-                sig = Donchian().generate_positions(data, period=int(parts[1]), long_short=long_short)
-            elif sn == "bollinger":
-                sig = Bollinger().generate_positions(
-                    data, period=int(parts[1]), num_std=float(parts[2]), long_short=long_short
-                )
-            else:
-                # Silently dropping members would shrink the vote pool and
-                # quietly change the meaning of vote_threshold.
-                raise ValueError(f"Unknown ensemble member strategy: '{s}'")
+            try:
+                if sn == "tsmom" and len(parts) == 2:
+                    sig = TSMOM().generate_positions(data, lookback=int(parts[1]), threshold=0.0, long_short=True)
+                elif sn == "ma" and len(parts) == 4 and parts[1] == "cross":
+                    sig = MACross().generate_positions(data, fast=int(parts[2]), slow=int(parts[3]), long_short=True)
+                elif sn == "macd" and len(parts) == 3:
+                    sig = MACD().generate_positions(data, fast=int(parts[1]), slow=int(parts[2]), long_short=True)
+                elif sn == "rsi" and len(parts) == 2:
+                    sig = RSI().generate_positions(
+                        data, period=int(parts[1]), buy_threshold=50, sell_threshold=50, long_short=True
+                    )
+                elif sn == "donchian" and len(parts) == 2:
+                    sig = Donchian().generate_positions(data, period=int(parts[1]), long_short=True)
+                elif sn == "bollinger" and len(parts) == 3:
+                    sig = Bollinger().generate_positions(
+                        data, period=int(parts[1]), num_std=float(parts[2]), long_short=True
+                    )
+                else:
+                    raise ValueError(f"Unknown ensemble member strategy: '{s}'")
+            except (IndexError, ValueError) as exc:
+                raise ValueError(f"Unknown ensemble member strategy: '{s}'") from exc
             signals.append(sig)
         if not signals:
             return pd.Series(0.0, index=close.index)
@@ -1214,7 +1297,8 @@ class RegimeAware(BaseStrategy):
         mask = ~is_trending & is_bearish & ~is_crisis
         if bearish_mode == "short":
             pos[mask] = vpn[mask] * 0.5
-        pos[is_crisis & ~is_bullish] = vpc[is_crisis & ~is_bullish] * 0.3
+        if bearish_mode == "short":
+            pos[is_crisis & is_bearish] = vpc[is_crisis & is_bearish] * 0.3
         if fast_exit_days > 0 and fast_exit_threshold < 0:
             fr = _returns(data, fast_exit_days)
             pos[(fr < fast_exit_threshold) & (pos > 0)] *= 0.3
@@ -1238,7 +1322,8 @@ class RegimeAware(BaseStrategy):
         raw = pd.Series(0.0, index=mom.index)
         raw[mom > threshold] = 1.0
         raw[mom < -threshold] = -1.0
-        return (raw * (vol_target / (vol + 1e-10))).clip(-max_lev, max_lev)
+        scale = np.where(vol.notna() & (vol > 1e-12), vol_target / np.where(vol > 1e-12, vol, 1.0), 0.0)
+        return (raw * pd.Series(scale, index=mom.index, dtype=float)).clip(-max_lev, max_lev)
 
 
 STRATEGY_REGISTRY = {
@@ -1270,9 +1355,23 @@ STRATEGY_REGISTRY = {
     "regime_aware": RegimeAware,
 }
 
+COMBO_STRATEGIES = ["ensemble", "stacked", "regime_aware"]
+
+try:
+    from .extra_strategies import EXTRA_COMBO_STRATEGIES, EXTRA_STRATEGY_REGISTRY
+
+    for _extra_name, _extra_cls in EXTRA_STRATEGY_REGISTRY.items():
+        if _extra_name in STRATEGY_REGISTRY:
+            raise RuntimeError(f"Duplicate strategy key registered: {_extra_name}")
+        STRATEGY_REGISTRY[_extra_name] = _extra_cls
+    for _combo_name in EXTRA_COMBO_STRATEGIES:
+        if _combo_name not in COMBO_STRATEGIES:
+            COMBO_STRATEGIES.append(_combo_name)
+except ImportError:
+    pass
+
 CLASSIC_STRATEGIES = [k for k in STRATEGY_REGISTRY if not k.startswith("ml_")]
 ML_STRATEGIES = [k for k in STRATEGY_REGISTRY if k.startswith("ml_")]
-COMBO_STRATEGIES = ["ensemble", "stacked", "regime_aware"]
 
 
 def get_strategy(name):

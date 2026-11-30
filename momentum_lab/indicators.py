@@ -137,25 +137,39 @@ class IndicatorDAG:
         key = ("rsi", period)
 
         def compute():
+            series = self.series("close")
             delta = self.difference()
             gain_key = ("rsi_gain", period)
             loss_key = ("rsi_loss", period)
             gain = self.node(gain_key, lambda: delta.clip(lower=0).rolling(period).mean())
             loss = self.node(loss_key, lambda: (-delta.clip(upper=0)).rolling(period).mean())
-            return 100 - (100 / (1 + gain / (loss + 1e-10)))
+            total = gain + loss
+            vals = np.where(
+                gain.isna() | loss.isna(),
+                np.nan,
+                np.where(total <= 1e-12, 50.0, 100.0 * gain / np.where(total > 1e-12, total, 1.0)),
+            )
+            return pd.Series(vals, index=series.index, dtype=float)
 
         return self.node(key, compute)
 
     def zscore(self, period: int, field: str = "close") -> pd.Series:
         period = int(period)
         key = ("zscore", field, period)
-        return self.node(
-            key,
-            lambda: (
-                (self.series(field) - self.moving_average(period, "sma", field))
-                / (self.rolling_std(period, field) + 1e-10)
-            ),
-        )
+
+        def compute():
+            series = self.series(field)
+            ma = self.moving_average(period, "sma", field)
+            std = self.rolling_std(period, field)
+            tol = 1e-12 * series.abs().clip(lower=1.0)
+            vals = np.where(
+                ma.isna() | std.isna(),
+                np.nan,
+                np.where(std <= tol, 0.0, (series - ma) / np.where(std > tol, std, 1.0)),
+            )
+            return pd.Series(vals, index=series.index, dtype=float)
+
+        return self.node(key, compute)
 
     def adx(self, period: int = 14) -> pd.Series:
         period = int(period)
